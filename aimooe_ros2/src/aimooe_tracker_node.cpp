@@ -33,6 +33,13 @@ AimooeTrackerNode::AimooeTrackerNode(const rclcpp::NodeOptions & options)
     tools_to_track_ = this->get_parameter("tools_to_track").as_string_array();
     min_match_points_ = this->get_parameter("min_match_points").as_int();
 
+    // Remove any empty strings (caused by the "['']" ROS 2 launch file workaround)
+    tools_to_track_.erase(
+        std::remove_if(tools_to_track_.begin(), tools_to_track_.end(),
+            [](const std::string& s) { return s.empty(); }),
+        tools_to_track_.end()
+    );
+
     // --- Initialize Broadcaster ---
     tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 

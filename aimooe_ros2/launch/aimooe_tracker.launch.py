@@ -8,7 +8,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     tools_to_track_arg = DeclareLaunchArgument(
         'tools_to_track',
-        default_value="[]",
+        default_value="['']",
         description="List of specific tools to track (e.g. \"['robot_base', 'target_platform']\")"
     )
 
