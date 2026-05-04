@@ -149,18 +149,24 @@ bool AimooeTrackerNode::initialize_tracker()
     }
 
     // Auto Detect Tools
-    tools_to_track_.clear();
-
-    try {
-        for (const auto& entry : std::filesystem::directory_iterator(tools_path)) {
-            if (entry.path().extension() == ".aimtool") {
-                // Get just the name without extension
-                tools_to_track_.push_back(entry.path().stem().string());
+    if (!tools_to_track_.empty()) {
+        RCLCPP_INFO(this->get_logger(), "Using explicit tool list from ROS2 parameters.");
+    }
+    else {
+        RCLCPP_INFO(this->get_logger(), "No specific tools requested. Auto-detecting all tools in directory...");
+        tools_to_track_.clear();
+        
+        try {
+            for (const auto& entry : std::filesystem::directory_iterator(tools_path)) {
+                if (entry.path().extension() == ".aimtool") {
+                    // Get just the name without extension
+                    tools_to_track_.push_back(entry.path().stem().string());
+                }
             }
+        } 
+        catch (const std::filesystem::filesystem_error& e) {
+            RCLCPP_WARN(this->get_logger(), "Could not scan tools directory for .tool files: %s", e.what());
         }
-    } 
-    catch (const std::filesystem::filesystem_error& e) {
-        RCLCPP_WARN(this->get_logger(), "Could not scan tools directory for .tool files: %s", e.what());
     }
 
     RCLCPP_INFO(this->get_logger(), "Auto-detected %zu tools to track:", tools_to_track_.size());
