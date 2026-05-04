@@ -22,32 +22,38 @@ This package bridges the closed-source Aimooe SDK with the ROS 2 ecosystem, prov
 * **Dependencies:** `tf2_ros`, `std_srvs`, `rclcpp_action`
 * **Custom Messages:** Requires the `aimooe_msgs` and `aimooe_core` packages in the same workspace.
 
-### 2. Build the Workspace
+### 2. Clone the Package
+```bash
+cd ~/your_ros2_ws/src
+git clone https://github.com/FaaiqMastyaga/aimooe_ros2.git
+```
+
+### 3. Build the Workspace
 ```bash
 cd ~/your_ros2_ws
 colcon build --packages-select aimooe_ros2
 source install/setup.bash
 ```
 
-### 3. USB Configuration (udev rules)
+### 4. USB Configuration (udev rules)
 If you intend to connect the camera via USB, you must configure Linux to allow standard user access to the hardware to prevent segmentation faults.
 
 Create a udev rule:
-```
+```bash
 sudo nano /etc/udev/rules.d/99-aimooe-camera.rules
 ```
 
 Paste the following line (Ensure the Vendor and Product IDs match your specific Aimooe camera model via lsusb. Example uses Vendor 0d7d and Product 0100):
-```
+```plaintext
 SUBSYSTEM=="usb", ATTR{idVendor}=="0d7d", ATTR{idProduct}=="0100", MODE="0666", GROUP="plugdev"
 ```
 
 Reload the rules and re-plug the camera:
-```
+```bash
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-### 4. Global Tools Directory
+### 5. Global Tools Directory
 It is highly recommended to store your `.aimtool` files outside of the ROS 2 workspace so they are not deleted during `colcon build`.
 ```
 mkdir -p ~/.aimooe/tools
@@ -59,7 +65,7 @@ Place all your `.aimtool` tracking files inside this folder.
 ## ⚙️ Configuration
 
 All parameters are managed via `config/tracker_params.yaml`. You do not need to recompile the node to change IPs or directories.
-```
+```yaml
 aimooe_tracker_node:
   ros__parameters:
     connection_type: "USB"                # Use "ETHERNET" or "USB"
