@@ -20,7 +20,7 @@ AimooeTrackerNode::AimooeTrackerNode(const rclcpp::NodeOptions & options)
     // --- Declare Parameters ---
     this->declare_parameter<std::string>("tracking_frame", "aimooe_camera_link");
     this->declare_parameter<std::string>("connection_type", "");
-    this->declare_parameter<std::string>("camera_ip", "");
+    this->declare_parameter<std::string>("camera_ip", "192.168.31.10"); // Aimooe factory default
     this->declare_parameter<std::string>("tools_dir", "");
     this->declare_parameter<std::vector<std::string>>("tools_to_track", std::vector<std::string>());
     this->declare_parameter<int>("min_match_points", 3);
@@ -115,6 +115,13 @@ bool AimooeTrackerNode::initialize_tracker()
     aimooe_core::ConnectionInterface conn_interface;
     if (connection_type_ == "ETHERNET") {
         conn_interface = aimooe_core::ConnectionInterface::ETHERNET;
+
+        // Tell the SDK which camera IP to connect to (SDK default is 192.168.31.10)
+        if (tracker_->set_ethernet_ip(camera_ip_) != aimooe_core::ReturnCode::OK) {
+            RCLCPP_ERROR(this->get_logger(), "Invalid camera_ip specified: '%s'. Expected an IPv4 address like 192.168.31.10.", camera_ip_.c_str());
+            return false;
+        }
+        RCLCPP_INFO(this->get_logger(), "Using camera IP: %s", camera_ip_.c_str());
     }
     else if (connection_type_ == "USB") {
         conn_interface = aimooe_core::ConnectionInterface::USB;

@@ -1,5 +1,7 @@
 #include "aimooe_core/aimooe_tracker.hpp"
 
+#include <arpa/inet.h>
+
 namespace aimooe_core
 {
 
@@ -10,6 +12,7 @@ namespace aimooe_core
 AimooeTracker::AimooeTracker() :
     handle_(nullptr),
     conn_interface_(ConnectionInterface::ETHERNET),
+    ethernet_ip_(std::nullopt),
     acquired_data_(AcquiredDataType::NONE),
     tools_path_str_(""),
     tool_path_set_(false),
@@ -88,6 +91,15 @@ ReturnCode AimooeTracker::connect(std::optional<ConnectionInterface> conn_interf
         }
     }
 
+    // The handle is recreated after every disconnect, so the custom IP must be re-applied each time
+    if (conn_interface_ == ConnectionInterface::ETHERNET && ethernet_ip_.has_value()) {
+        const auto& ip = ethernet_ip_.value();
+        E_ReturnValue ip_result = Aim_SetEthernetConnectIP(handle_, ip[0], ip[1], ip[2], ip[3]);
+        if (ip_result != AIMOOE_OK) {
+            return _from_aim_return_code(ip_result);
+        }
+    }
+
     E_Interface connection_interface = _to_aim_connection_interface(conn_interface_);
     T_AIMPOS_DATAPARA pos_data = {};
     E_ReturnValue aim_result = Aim_ConnectDevice(
@@ -150,6 +162,36 @@ void AimooeTracker::set_connection_interface(ConnectionInterface conn_interface)
         interface: Connection interface such as Ethernet, USB, or WiFi.
     */
    conn_interface_ = conn_interface;
+}
+
+ReturnCode AimooeTracker::set_ethernet_ip(const std::string& ip)
+{
+    /*
+    Set the camera IP used for future Ethernet connections (Aim_SetEthernetConnectIP).
+
+    Takes effect on the next connect(). Not needed if the camera uses the
+    factory default IP (192.168.31.10).
+
+    Args:
+        ip: Dotted IPv4 address, e.g. "192.168.31.10". An empty string clears
+            the custom IP and falls back to the SDK default.
+
+    Returns:
+        ReturnCode: OK if the address was accepted, ERROR if it is not a valid IPv4 address.
+    */
+    if (ip.empty()) {
+        ethernet_ip_ = std::nullopt;
+        return ReturnCode::OK;
+    }
+
+    in_addr addr{};
+    if (inet_pton(AF_INET, ip.c_str(), &addr) != 1) {
+        return ReturnCode::ERROR;
+    }
+
+    const auto* bytes = reinterpret_cast<const UCHAR*>(&addr.s_addr); // network byte order: A.B.C.D
+    ethernet_ip_ = std::array<UCHAR, 4>{bytes[0], bytes[1], bytes[2], bytes[3]};
+    return ReturnCode::OK;
 }
 
 ReturnCode AimooeTracker::set_acquired_data(AcquiredDataType acquired_data) 
@@ -221,6 +263,22 @@ std::string AimooeTracker::get_tools_path() const
         std::string: The current tools path.
     */
     return tools_path_str_;
+}
+
+std::string AimooeTracker::get_ethernet_ip() const
+{
+    /*
+    Get the custom Ethernet IP set via set_ethernet_ip.
+
+    Returns:
+        std::string: Dotted IPv4 address, or an empty string if the SDK default is used.
+    */
+    if (!ethernet_ip_.has_value()) {
+        return "";
+    }
+    const auto& ip = ethernet_ip_.value();
+    return std::to_string(ip[0]) + "." + std::to_string(ip[1]) + "." +
+           std::to_string(ip[2]) + "." + std::to_string(ip[3]);
 }
 
 std::tuple<ReturnCode, CameraStatusInfo> AimooeTracker::get_status_info()

@@ -162,12 +162,14 @@ class AimooeTracker {
 
 		// Configuration
 		void set_connection_interface(ConnectionInterface conn_interface);
+		ReturnCode set_ethernet_ip(const std::string& ip);
 		ReturnCode set_acquired_data(AcquiredDataType acquired_data);
 		bool set_tools_path(const std::string& path);
 		bool is_connected() const;
 		
 		// Data Fetching
 		std::string get_tools_path() const;
+		std::string get_ethernet_ip() const;
 		std::tuple<ReturnCode, CameraStatusInfo> get_status_info();
 		std::tuple<ReturnCode, MarkersInfo> get_markers_info();
 
@@ -201,6 +203,7 @@ class AimooeTracker {
 		AimHandle handle_;
 
 		ConnectionInterface conn_interface_;
+		std::optional<std::array<UCHAR, 4>> ethernet_ip_;
 		AcquiredDataType acquired_data_;
 		std::string tools_path_str_;
 		bool tool_path_set_;

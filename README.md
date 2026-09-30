@@ -69,7 +69,7 @@ All parameters are managed via `config/tracker_params.yaml`. You do not need to 
 aimooe_tracker_node:
   ros__parameters:
     connection_type: "USB"                # Use "ETHERNET" or "USB"
-    camera_ip: "192.168.31.10"            # Ignored if connection_type is USB
+    camera_ip: "192.168.31.10"            # Camera IP to connect to (factory default 192.168.31.10). Ignored if connection_type is USB
     tools_dir: "/home/user/.aimooe/tools" # Absolute path to your .aimtool files
     tracking_frame: "aimooe_camera_link"  # The base TF frame
     min_match_points: 3                   # Minimum markers to track a tool
