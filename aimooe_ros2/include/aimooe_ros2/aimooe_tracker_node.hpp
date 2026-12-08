@@ -28,8 +28,11 @@
 #include <atomic>
 #include <csignal>
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <algorithm>
+#include <chrono>
+#include <optional>
 
 namespace aimooe_ros2
 {
@@ -44,6 +47,23 @@ enum class SystemState {
     PIVOT_CALIBRATING,  // Running pivot calibration
 };
 
+// Stream health counters for one stats window (only touched by the tracking thread)
+struct StreamStats {
+    std::chrono::steady_clock::time_point window_start{};
+    uint64_t reads{0};              // Completed find_valid_tools() calls
+    uint64_t new_frames{0};         // Reads that returned a camera frame ID not seen before
+    uint64_t duplicate_frames{0};   // Reads that returned the same frame ID as the previous read
+    uint64_t skipped_frames{0};     // Camera frame IDs that were never read (gaps in the ID sequence)
+    uint64_t retried_reads{0};      // Reads where the SDK reported "no new frame" and had to retry
+    uint64_t slow_reads{0};         // Reads slower than stall_warn_ms
+    uint64_t errors{0};             // Reads that returned an error code
+    double read_ms_sum{0.0};
+    double read_ms_max{0.0};
+    double fetch_ms_sum{0.0};
+    double find_ms_sum{0.0};
+    uint64_t marker_sum{0};
+};
+
 class AimooeTrackerNode : public rclcpp::Node
 {
 public:
@@ -55,6 +75,11 @@ private:
 
     // High Speed Loop
     void tracking_loop();
+
+    // Stream monitoring
+    void record_read(aimooe_core::ReturnCode code, double read_ms, size_t tool_count);
+    void log_stream_stats(std::chrono::steady_clock::time_point now);
+    void check_stalled_read();   // Watchdog timer callback
 
     // Service Callbacks
     void handle_connect(const std::shared_ptr<std_srvs::srv::Trigger::Request> request, std::shared_ptr<std_srvs::srv::Trigger::Response> response);
@@ -96,9 +121,19 @@ private:
     std::string tools_dir_;
     std::vector<std::string> tools_to_track_;
     int min_match_points_;
+    double stall_warn_ms_;      // Warn about any single camera read slower than this
+    double no_frame_warn_ms_;   // Watchdog: warn while a camera read has been blocked longer than this
+    double stats_period_s_;     // Period of the stream statistics log line (0 disables it)
 
     // State Variables
     rclcpp::Time last_reconnect_time_;
+
+    // Stream Monitoring
+    StreamStats stream_stats_;
+    std::optional<unsigned int> last_frame_id_;
+    std::atomic<int64_t> read_started_ns_{0};   // steady_clock ns when the current camera read began; 0 when idle
+    rclcpp::CallbackGroup::SharedPtr watchdog_group_;   // Must be owned here: the node only keeps a weak reference
+    rclcpp::TimerBase::SharedPtr watchdog_timer_;
 
     // Multithreading Variables
     std::atomic<SystemState> current_state_{SystemState::IDLE};

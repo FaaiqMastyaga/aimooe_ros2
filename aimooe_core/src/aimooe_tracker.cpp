@@ -47,20 +47,29 @@ AimooeTracker::~AimooeTracker()
 // ==============================================================================
 
 // This local lambda avoids duplicating the 5-attempt polling loop everywhere
-auto fetch_hardware_data = [](AimHandle handle, ConnectionInterface interface) -> std::tuple<int, T_MarkerInfo, T_AimPosStatusInfo> {
+// attempts_out (optional) receives the number of hardware reads made, including retries
+auto fetch_hardware_data = [](AimHandle handle, ConnectionInterface interface, int* attempts_out = nullptr) -> std::tuple<int, T_MarkerInfo, T_AimPosStatusInfo> {
     T_MarkerInfo marker_info = {};
     T_AimPosStatusInfo status_info = {};
-    
+
     E_ReturnValue ret = Aim_GetMarkerAndStatusFromHardware(handle, (E_Interface)interface, marker_info, status_info);
     int attempts = 0;
-    
+
     while (ret == AIMOOE_NOT_REFLASH && attempts < 5) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         ret = Aim_GetMarkerAndStatusFromHardware(handle, (E_Interface)interface, marker_info, status_info);
         attempts++;
     }
+    if (attempts_out != nullptr) {
+        *attempts_out = attempts + 1;
+    }
     return {ret, marker_info, status_info};
 };
+
+static double elapsed_ms(std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point end)
+{
+    return std::chrono::duration<double, std::milli>(end - start).count();
+}
 
 // ==============================================================================
 // Lifecycle & Configuration
@@ -968,6 +977,7 @@ std::tuple<ReturnCode, std::vector<ToolInfo>> AimooeTracker::find_tools(std::vec
     Returns:
         tuple[ReturnCode, vector[ToolInfo]]: Result code and list of matching ToolInfo.
     */
+    last_frame_stats_ = FrameStats();
     if (!connected_) {
         return {ReturnCode::NOT_CONNECTED, {}};
     }
@@ -984,11 +994,17 @@ std::tuple<ReturnCode, std::vector<ToolInfo>> AimooeTracker::find_tools(std::vec
         return {ReturnCode::STALE_DATA, {}};
     }
 
-    auto [aim_code, marker_info, status_info] = fetch_hardware_data(handle_, conn_interface_);
+    const auto fetch_start = std::chrono::steady_clock::now();
+    auto [aim_code, marker_info, status_info] = fetch_hardware_data(handle_, conn_interface_, &last_frame_stats_.fetch_attempts);
+    const auto fetch_end = std::chrono::steady_clock::now();
+    last_frame_stats_.fetch_ms = elapsed_ms(fetch_start, fetch_end);
     ReturnCode return_code = _from_aim_return_code(aim_code);
     if (return_code != ReturnCode::OK) {
         return {return_code, {}};
     }
+    last_frame_stats_.fetched = true;
+    last_frame_stats_.frame_id = marker_info.ID;
+    last_frame_stats_.marker_count = marker_info.MarkerNumber;
 
     std::vector<std::string> tool_name_vector;
     for (const auto& tool_name : tool_names) {
@@ -1002,6 +1018,7 @@ std::tuple<ReturnCode, std::vector<ToolInfo>> AimooeTracker::find_tools(std::vec
         tool_results,
         min_match_points
     );
+    last_frame_stats_.find_ms = elapsed_ms(fetch_end, std::chrono::steady_clock::now());
     return_code = _from_aim_return_code(aim_result);
     if (return_code != ReturnCode::OK) {
         return {return_code, {}};
@@ -1124,6 +1141,22 @@ std::tuple<ReturnCode, bool> AimooeTracker::tool_detected(const std::string& too
     auto [return_code, tool_info] = find_tool(tool_name, min_match_points);
     bool detected = tool_info.has_value();
     return {return_code, detected};
+}
+
+// ==============================================================================
+// Diagnostics
+// ==============================================================================
+
+const FrameStats& AimooeTracker::last_frame_stats() const
+{
+    /*
+    Get diagnostics for the most recent hardware read made by find_tools().
+
+    Returns:
+        FrameStats: Frame ID, marker count, read attempts and timings. All fields
+            are zero/false if the last call did not reach the camera.
+    */
+    return last_frame_stats_;
 }
 
 // ==============================================================================

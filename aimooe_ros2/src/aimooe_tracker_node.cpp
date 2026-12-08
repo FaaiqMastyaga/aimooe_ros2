@@ -14,6 +14,14 @@ bool is_camera_reachable(const std::string& ip_address) {
     return (result == 0);
 }
 
+static int64_t steady_ns(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+}
+
+static double elapsed_ms(std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point end) {
+    return std::chrono::duration<double, std::milli>(end - start).count();
+}
+
 AimooeTrackerNode::AimooeTrackerNode(const rclcpp::NodeOptions & options)
 : Node("aimooe_tracker_node", options)
 {
@@ -24,6 +32,19 @@ AimooeTrackerNode::AimooeTrackerNode(const rclcpp::NodeOptions & options)
     this->declare_parameter<std::string>("tools_dir", "");
     this->declare_parameter<std::vector<std::string>>("tools_to_track", std::vector<std::string>());
     this->declare_parameter<int>("min_match_points", 3);
+
+    // Monitoring thresholds accept both integers and decimals (50 or 50.0)
+    auto declare_number = [this](const std::string & name, double default_value) {
+        rcl_interfaces::msg::ParameterDescriptor descriptor;
+        descriptor.dynamic_typing = true;
+        this->declare_parameter(name, rclcpp::ParameterValue(default_value), descriptor);
+        const auto param = this->get_parameter(name);
+        return param.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER
+            ? static_cast<double>(param.as_int()) : param.as_double();
+    };
+    stall_warn_ms_ = declare_number("stall_warn_ms", 50.0);
+    no_frame_warn_ms_ = declare_number("no_frame_warn_ms", 250.0);
+    stats_period_s_ = declare_number("stats_period_s", 10.0);
 
     // --- Get Parameters ---
     tracking_frame_ = this->get_parameter("tracking_frame").as_string();
@@ -79,6 +100,12 @@ AimooeTrackerNode::AimooeTrackerNode(const rclcpp::NodeOptions & options)
         std::bind(&AimooeTrackerNode::handle_tip_pivot_cancel, this, std::placeholders::_1),
         std::bind(&AimooeTrackerNode::handle_tip_pivot_accepted, this, std::placeholders::_1)
     );
+
+    // --- Stream Watchdog ---
+    // Own callback group, so a service call waiting on the camera lock cannot delay it.
+    // The node only holds callback groups weakly: keep it as a member or the timer never runs.
+    watchdog_group_ = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    watchdog_timer_ = this->create_wall_timer(100ms, std::bind(&AimooeTrackerNode::check_stalled_read, this), watchdog_group_);
 
     // --- Initialize Tracker ---
     tracker_ = std::make_unique<aimooe_core::AimooeTracker>();
@@ -229,10 +256,18 @@ void AimooeTrackerNode::tracking_loop() {
                 }
 
                 case SystemState::TRACKING: {
+                    const auto read_start = std::chrono::steady_clock::now();
+                    read_started_ns_.store(steady_ns(read_start));
                     auto [code, valid_tools] = tracker_->find_valid_tools(tools_to_track_, min_match_points_);
+                    const auto read_end = std::chrono::steady_clock::now();
+                    read_started_ns_.store(0);
+
+                    record_read(code, elapsed_ms(read_start, read_end), valid_tools.size());
+                    log_stream_stats(read_end);
 
                     if (code != aimooe_core::ReturnCode::OK) {
-                        RCLCPP_WARN(this->get_logger(), "Tracker error. Attempting to reconnect...");
+                        RCLCPP_WARN(this->get_logger(), "Tracker error (code %d). Attempting to reconnect...", static_cast<int>(code));
+                        last_frame_id_.reset();
                         tracker_->disconnect();
                         current_state_.store(SystemState::CONNECTING);
                         last_reconnect_time_ = this->now();
@@ -321,6 +356,108 @@ void AimooeTrackerNode::tracking_loop() {
 
         // Sleep for 1 ms to prevent 100% CPU usage and allow services to grab the lock
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// =========================================================================================
+// Stream Monitoring
+// =========================================================================================
+
+void AimooeTrackerNode::record_read(aimooe_core::ReturnCode code, double read_ms, size_t tool_count)
+{
+    // Called by the tracking thread with api_mutex_ held, right after find_valid_tools()
+    const auto& frame = tracker_->last_frame_stats();
+    auto& s = stream_stats_;
+
+    s.reads++;
+    s.read_ms_sum += read_ms;
+    s.read_ms_max = std::max(s.read_ms_max, read_ms);
+    s.fetch_ms_sum += frame.fetch_ms;
+    s.find_ms_sum += frame.find_ms;
+    if (frame.fetch_attempts > 1) s.retried_reads++;
+    if (code != aimooe_core::ReturnCode::OK) s.errors++;
+
+    if (frame.fetched) {
+        s.marker_sum += static_cast<uint64_t>(std::max(frame.marker_count, 0));
+        if (last_frame_id_.has_value() && frame.frame_id == *last_frame_id_) {
+            s.duplicate_frames++;
+        } else {
+            s.new_frames++;
+            // A smaller ID means the camera restarted its counter; a huge jump is not a real gap
+            if (last_frame_id_.has_value() && frame.frame_id > *last_frame_id_ + 1 &&
+                frame.frame_id - *last_frame_id_ < 100000) {
+                s.skipped_frames += frame.frame_id - *last_frame_id_ - 1;
+            }
+        }
+        last_frame_id_ = frame.frame_id;
+    }
+
+    if (read_ms > stall_warn_ms_) {
+        s.slow_reads++;
+        RCLCPP_WARN(this->get_logger(),
+            "Slow camera read: %.0f ms (hardware read %.0f ms in %d attempt(s), tool matching %.0f ms) | "
+            "frame %u, %d markers, %zu tools found, code %d",
+            read_ms, frame.fetch_ms, frame.fetch_attempts, frame.find_ms,
+            frame.frame_id, frame.marker_count, tool_count, static_cast<int>(code));
+    }
+}
+
+void AimooeTrackerNode::log_stream_stats(std::chrono::steady_clock::time_point now)
+{
+    if (stats_period_s_ <= 0.0) return;
+
+    auto& s = stream_stats_;
+    if (s.window_start == std::chrono::steady_clock::time_point{}) {
+        s.window_start = now;
+        return;
+    }
+
+    const double elapsed_s = std::chrono::duration<double>(now - s.window_start).count();
+    if (elapsed_s < stats_period_s_) return;
+
+    // Tracking was paused (calibration, reconnect, IDLE) for most of this window: rates would be misleading
+    if (elapsed_s > 2.0 * stats_period_s_) {
+        s = StreamStats();
+        s.window_start = now;
+        return;
+    }
+
+    const double reads = static_cast<double>(std::max<uint64_t>(s.reads, 1));
+    const double fetched = static_cast<double>(std::max<uint64_t>(s.new_frames + s.duplicate_frames, 1));
+    const bool unhealthy = s.slow_reads > 0 || s.errors > 0 || s.skipped_frames > 0;
+
+    char line[512];
+    std::snprintf(line, sizeof(line),
+        "Stream %.0fs: %.1f Hz published, %.1f Hz new camera frames | duplicate %lu, skipped %lu, retried %lu, "
+        "slow (>%.0f ms) %lu, errors %lu | read avg %.1f ms (hardware %.1f + matching %.1f), max %.1f ms | %.1f markers/frame",
+        elapsed_s, s.reads / elapsed_s, s.new_frames / elapsed_s,
+        static_cast<unsigned long>(s.duplicate_frames), static_cast<unsigned long>(s.skipped_frames),
+        static_cast<unsigned long>(s.retried_reads), stall_warn_ms_, static_cast<unsigned long>(s.slow_reads),
+        static_cast<unsigned long>(s.errors),
+        s.read_ms_sum / reads, s.fetch_ms_sum / reads, s.find_ms_sum / reads, s.read_ms_max,
+        s.marker_sum / fetched);
+
+    if (unhealthy) {
+        RCLCPP_WARN(this->get_logger(), "%s", line);
+    } else {
+        RCLCPP_INFO(this->get_logger(), "%s", line);
+    }
+
+    s = StreamStats();
+    s.window_start = now;
+}
+
+void AimooeTrackerNode::check_stalled_read()
+{
+    // Runs on the executor, outside the tracking thread, so it can report a read that is still blocked
+    const int64_t started_ns = read_started_ns_.load();
+    if (started_ns == 0) return;
+
+    const double blocked_ms = (steady_ns(std::chrono::steady_clock::now()) - started_ns) / 1e6;
+    if (blocked_ms > no_frame_warn_ms_) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
+            "No frame from the camera for %.1f s: the camera read is still blocked inside the SDK "
+            "(camera off, cable unplugged, or link stalled?)", blocked_ms / 1000.0);
     }
 }
 

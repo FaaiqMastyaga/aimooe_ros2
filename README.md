@@ -73,7 +73,23 @@ aimooe_tracker_node:
     tools_dir: "/home/user/.aimooe/tools" # Absolute path to your .aimtool files
     tracking_frame: "aimooe_camera_link"  # The base TF frame
     min_match_points: 3                   # Minimum markers to track a tool
+    stall_warn_ms: 50.0                   # Warn about any single camera read slower than this
+    no_frame_warn_ms: 250.0               # Warn (every 1 s) while a camera read has been blocked longer than this
+    stats_period_s: 10.0                  # Log a stream statistics line this often; 0.0 disables it
 ```
+
+### Stream Monitoring
+The node logs the health of the camera stream so that drops are visible in the log, not only as jumpy tracking:
+
+* **Stats line** every `stats_period_s` (INFO, or WARN if anything was wrong in that window):
+  ```
+  Stream 10s: 95.2 Hz published, 76.1 Hz new camera frames | duplicate 190, skipped 0, retried 0, slow (>50 ms) 0, errors 0 | read avg 10.5 ms (hardware 10.3 + matching 0.2), max 12.4 ms | 12.0 markers/frame
+  ```
+  *published* is how often `/aimooe/tool_info` and `/tf` go out; *new camera frames* counts distinct camera frame IDs. *duplicate* reads returned a frame that was already published, *skipped* frame IDs were never read.
+* **Slow camera read** (WARN) for any read slower than `stall_warn_ms`, split into hardware read and tool matching time.
+* **No frame from the camera** (WARN, every second) while a read is still blocked longer than `no_frame_warn_ms`, e.g. when the camera is switched off or the link stalls.
+
+Only one process may use the camera through the Aimooe SDK at a time. A second client (for example another application connecting to the same camera) causes stalls of 0.2–1.5 s for both.
 
 ---
 

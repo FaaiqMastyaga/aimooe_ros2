@@ -5,3 +5,8 @@ aimooe_tracker_node:
     tools_dir: "/home/dian/Documents/aimooe_ros2_ws/src/aimooe_ros2/aimooe_ros2/tools"
     tracking_frame: "aimooe_camera_link"
     min_match_points: 3
+
+    # Stream monitoring
+    stall_warn_ms: 50.0      # Warn about any single camera read slower than this
+    no_frame_warn_ms: 250.0  # Warn (every 1 s) while a camera read has been blocked longer than this
+    stats_period_s: 10.0     # Log a stream statistics line this often; 0.0 disables it

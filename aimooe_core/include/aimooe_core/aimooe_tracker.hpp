@@ -151,6 +151,17 @@ struct ToolTipPivotProgress {
 	float mean_error{0.0f};
 };
 
+// Diagnostics for the most recent hardware read made by find_tools()
+// (and the find_tool / find_valid_tools / tool_detected wrappers).
+struct FrameStats {
+	bool fetched{false};          // A marker frame was read from the camera
+	unsigned int frame_id{0};     // Camera frame counter (T_MarkerInfo::ID); increments once per camera frame
+	int marker_count{0};          // Number of 3D markers the camera reported in this frame
+	int fetch_attempts{0};        // Hardware reads needed (more than 1 means the SDK reported no new frame and was retried)
+	double fetch_ms{0.0};         // Time spent reading the frame from the camera
+	double find_ms{0.0};          // Time spent matching tools (Aim_FindSpecificToolInfo)
+};
+
 class AimooeTracker {
 	public:
 		AimooeTracker();
@@ -199,6 +210,9 @@ class AimooeTracker {
 		std::tuple<ReturnCode, std::vector<ToolInfo>> find_valid_tools(std::vector<std::string>& tool_names, int min_match_points);
 		std::tuple<ReturnCode, bool> tool_detected(const std::string& tool_name, int min_match_points);
 
+		// Diagnostics
+		const FrameStats& last_frame_stats() const;
+
 	private:
 		AimHandle handle_;
 
@@ -220,6 +234,8 @@ class AimooeTracker {
 
         T_ToolTipPivotInfo tool_tip_pivot_info_;
         bool tool_tip_pivot_initialized_;
+
+		FrameStats last_frame_stats_;
 
 		// Internal mappers
 		E_Interface _to_aim_connection_interface(ConnectionInterface interface);
