@@ -81,6 +81,11 @@ private:
     void log_stream_stats(std::chrono::steady_clock::time_point now);
     void check_stalled_read();   // Watchdog timer callback
 
+    // Read pacing
+    void schedule_next_read(std::chrono::steady_clock::time_point read_end);
+    void reset_read_pacing();
+    void log_leaked_sockets();
+
     // Service Callbacks
     void handle_connect(const std::shared_ptr<std_srvs::srv::Trigger::Request> request, std::shared_ptr<std_srvs::srv::Trigger::Response> response);
     void handle_disconnect(const std::shared_ptr<std_srvs::srv::Trigger::Request> request, std::shared_ptr<std_srvs::srv::Trigger::Response> response);
@@ -124,6 +129,16 @@ private:
     double stall_warn_ms_;      // Warn about any single camera read slower than this
     double no_frame_warn_ms_;   // Watchdog: warn while a camera read has been blocked longer than this
     double stats_period_s_;     // Period of the stream statistics log line (0 disables it)
+    bool pace_reads_;           // Wait until the next frame is nearly due before reading the camera
+    double pace_lead_ms_;       // How long before the predicted next frame to start the read
+
+    // Read Pacing (only touched by the tracking thread)
+    // The SDK read asks the camera again and again until a new frame exists. Reading right
+    // after a frame made it ask ~11 times per frame, which loads the camera for every client.
+    double frame_period_ms_{0.0};                              // Measured camera frame period; 0 = not known yet
+    std::optional<unsigned int> pace_frame_id_;                // Frame ID of the last new frame
+    std::chrono::steady_clock::time_point pace_frame_time_{};  // When that frame arrived
+    std::chrono::steady_clock::time_point next_read_time_{};   // Do not start the next read before this
 
     // State Variables
     rclcpp::Time last_reconnect_time_;

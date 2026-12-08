@@ -212,6 +212,7 @@ class AimooeTracker {
 
 		// Diagnostics
 		const FrameStats& last_frame_stats() const;
+		int leaked_sockets_closed() const;   // Camera connections the last disconnect() shut down after Aim_API_Close
 
 	private:
 		AimHandle handle_;
@@ -236,6 +237,10 @@ class AimooeTracker {
         bool tool_tip_pivot_initialized_;
 
 		FrameStats last_frame_stats_;
+
+		// Aim_API_Close leaves the camera's TCP connection open, so disconnect() shuts it down itself
+		int _shutdown_leaked_camera_sockets();
+		int leaked_sockets_closed_{0};
 
 		// Internal mappers
 		E_Interface _to_aim_connection_interface(ConnectionInterface interface);

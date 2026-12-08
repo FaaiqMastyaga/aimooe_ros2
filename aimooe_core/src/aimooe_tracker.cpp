@@ -1,9 +1,50 @@
 #include "aimooe_core/aimooe_tracker.hpp"
 
 #include <arpa/inet.h>
+#include <dirent.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <set>
+#include <sstream>
 
 namespace aimooe_core
 {
+
+namespace
+{
+
+constexpr std::array<UCHAR, 4> kDefaultCameraIp{192, 168, 31, 10};   // SDK default when no IP is set
+
+// Inodes of the IPv4 TCP sockets (any process) whose remote address is `remote_ip` (network byte order)
+std::set<unsigned long> tcp_inodes_to(uint32_t remote_ip)
+{
+    std::set<unsigned long> inodes;
+    std::ifstream tcp("/proc/net/tcp");
+    std::string line;
+    std::getline(tcp, line);   // header
+    while (std::getline(tcp, line)) {
+        // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
+        std::istringstream fields(line);
+        std::string sl, local, remote, st, queues, timer, retransmits, uid, timeout;
+        unsigned long inode = 0;
+        if (!(fields >> sl >> local >> remote >> st >> queues >> timer >> retransmits >> uid >> timeout >> inode)) {
+            continue;
+        }
+        // The kernel prints the address as the raw 32-bit value, so it compares directly with s_addr
+        const uint32_t address = static_cast<uint32_t>(std::strtoul(remote.substr(0, 8).c_str(), nullptr, 16));
+        if (address == remote_ip && inode != 0) {
+            inodes.insert(inode);
+        }
+    }
+    return inodes;
+}
+
+}  // namespace
 
 // ==============================================================================
 // Constructor & Destructor
@@ -152,14 +193,78 @@ ReturnCode AimooeTracker::disconnect()
     tool_tip_pivot_initialized_ = false;
 
     // Call the Aim API to disconnect
+    leaked_sockets_closed_ = 0;
     E_ReturnValue aim_result = Aim_API_Close(handle_);
     ReturnCode return_code = _from_aim_return_code(aim_result);
     if (return_code == ReturnCode::OK) {
         connected_ = false;
         handle_ = nullptr;
         tool_path_set_ = false;
+        // Without this every reconnect leaves one more idle session open on the camera
+        leaked_sockets_closed_ = _shutdown_leaked_camera_sockets();
     }
     return return_code;
+}
+
+int AimooeTracker::_shutdown_leaked_camera_sockets()
+{
+    /*
+    Shut down the TCP connections to the camera that Aim_API_Close left open.
+
+    Aim_API_Close frees the handle but keeps the camera socket connected
+    until the process exits. Call only after Aim_API_Close: every socket
+    in this process still connected to the camera IP is then leaked
+    (assumes one AimooeTracker per process).
+
+    The sockets are shut down, not closed: the connection ends on both
+    sides, but the SDK keeps its file descriptor, so a later close() in the
+    SDK can never hit a reused descriptor number.
+
+    Returns:
+        int: Number of sockets shut down.
+    */
+    if (conn_interface_ != ConnectionInterface::ETHERNET) {
+        return 0;
+    }
+
+    const auto& ip = ethernet_ip_.value_or(kDefaultCameraIp);
+    uint32_t camera_ip = 0;
+    std::memcpy(&camera_ip, ip.data(), sizeof(camera_ip));   // A.B.C.D bytes in network order
+    const std::set<unsigned long> camera_inodes = tcp_inodes_to(camera_ip);
+    if (camera_inodes.empty()) {
+        return 0;
+    }
+
+    int shut_down = 0;
+    DIR* fd_dir = opendir("/proc/self/fd");
+    if (fd_dir == nullptr) {
+        return 0;
+    }
+    while (dirent* entry = readdir(fd_dir)) {
+        char* end = nullptr;
+        const long fd = std::strtol(entry->d_name, &end, 10);
+        if (end == entry->d_name || *end != '\0' || fd == dirfd(fd_dir)) {
+            continue;
+        }
+
+        char link_path[64];
+        char target[64];
+        std::snprintf(link_path, sizeof(link_path), "/proc/self/fd/%ld", fd);
+        const ssize_t length = readlink(link_path, target, sizeof(target) - 1);
+        if (length <= 0) {
+            continue;
+        }
+        target[length] = '\0';
+
+        unsigned long inode = 0;
+        if (std::sscanf(target, "socket:[%lu]", &inode) == 1 && camera_inodes.count(inode) > 0) {
+            if (shutdown(static_cast<int>(fd), SHUT_RDWR) == 0) {
+                shut_down++;
+            }
+        }
+    }
+    closedir(fd_dir);
+    return shut_down;
 }
 
 void AimooeTracker::set_connection_interface(ConnectionInterface conn_interface) 
@@ -1157,6 +1262,17 @@ const FrameStats& AimooeTracker::last_frame_stats() const
             are zero/false if the last call did not reach the camera.
     */
     return last_frame_stats_;
+}
+
+int AimooeTracker::leaked_sockets_closed() const
+{
+    /*
+    Get how many camera connections the last disconnect() had to shut down.
+
+    Returns:
+        int: Connections Aim_API_Close left open that disconnect() closed.
+    */
+    return leaked_sockets_closed_;
 }
 
 // ==============================================================================

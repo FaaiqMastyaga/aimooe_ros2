@@ -1,8 +1,8 @@
 aimooe_tracker_node:
   ros__parameters:
     connection_type: "ETHERNET" # Options: "ETHERNET", "USB"
-    camera_ip: "192.168.31.10"
-    tools_dir: "/home/dian/Documents/aimooe_ros2_ws/src/aimooe_ros2/aimooe_ros2/tools"
+    camera_ip: "192.168.31.10" # Camera IP to connect to over ETHERNET (factory default: 192.168.31.10)
+    tools_dir: "/home/dian/.aimooe/tools/spine_surgery_copy" # Absolute path to your .aimtool files
     tracking_frame: "aimooe_camera_link"
     min_match_points: 3
 
@@ -10,3 +10,8 @@ aimooe_tracker_node:
     stall_warn_ms: 50.0      # Warn about any single camera read slower than this
     no_frame_warn_ms: 250.0  # Warn (every 1 s) while a camera read has been blocked longer than this
     stats_period_s: 10.0     # Log a stream statistics line this often; 0.0 disables it
+
+    # Read pacing: wait until the next camera frame is nearly due before reading it.
+    # Off, the SDK asks the camera ~11 times per frame (~1,000 requests/s), which slows every other client.
+    pace_reads: true
+    pace_lead_ms: 1.5        # Start the read this long before the predicted next frame

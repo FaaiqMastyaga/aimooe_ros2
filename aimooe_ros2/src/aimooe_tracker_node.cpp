@@ -45,6 +45,8 @@ AimooeTrackerNode::AimooeTrackerNode(const rclcpp::NodeOptions & options)
     stall_warn_ms_ = declare_number("stall_warn_ms", 50.0);
     no_frame_warn_ms_ = declare_number("no_frame_warn_ms", 250.0);
     stats_period_s_ = declare_number("stats_period_s", 10.0);
+    pace_reads_ = this->declare_parameter<bool>("pace_reads", true);
+    pace_lead_ms_ = std::max(0.0, declare_number("pace_lead_ms", 1.5));
 
     // --- Get Parameters ---
     tracking_frame_ = this->get_parameter("tracking_frame").as_string();
@@ -262,13 +264,16 @@ void AimooeTrackerNode::tracking_loop() {
                     const auto read_end = std::chrono::steady_clock::now();
                     read_started_ns_.store(0);
 
+                    schedule_next_read(read_end);
                     record_read(code, elapsed_ms(read_start, read_end), valid_tools.size());
                     log_stream_stats(read_end);
 
                     if (code != aimooe_core::ReturnCode::OK) {
                         RCLCPP_WARN(this->get_logger(), "Tracker error (code %d). Attempting to reconnect...", static_cast<int>(code));
                         last_frame_id_.reset();
+                        reset_read_pacing();
                         tracker_->disconnect();
+                        log_leaked_sockets();
                         current_state_.store(SystemState::CONNECTING);
                         last_reconnect_time_ = this->now();
                         break;
@@ -354,9 +359,74 @@ void AimooeTrackerNode::tracking_loop() {
             }
         } // <--- MUTEX IS UNLOCKED HERE. Service callbacks can now execute!
 
-        // Sleep for 1 ms to prevent 100% CPU usage and allow services to grab the lock
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // Sleep at least 1 ms to prevent 100% CPU usage and allow services to grab the lock.
+        // While tracking, sleep until the next frame is nearly due (see schedule_next_read).
+        auto wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
+        if (current_state_.load() == SystemState::TRACKING && next_read_time_ > wake) {
+            wake = next_read_time_;
+        }
+        std::this_thread::sleep_until(wake);
     }
+}
+
+// =========================================================================================
+// Read Pacing
+// =========================================================================================
+
+void AimooeTrackerNode::schedule_next_read(std::chrono::steady_clock::time_point read_end)
+{
+    // Called by the tracking thread right after find_valid_tools(), with api_mutex_ held.
+    // Aim_GetMarkerAndStatusFromHardware keeps asking the camera (one TCP round trip, 4 KB reply)
+    // until a new frame exists. Calling it straight after a frame cost ~11 round trips per frame
+    // (~1,000 requests/s), which crowds out any other client of the camera. So start the next
+    // read shortly before the next frame is due: one or two round trips, the same latency.
+    next_read_time_ = {};   // By default read again right away
+
+    const auto& frame = tracker_->last_frame_stats();
+    if (!pace_reads_ || !frame.fetched) {
+        pace_frame_id_.reset();
+        return;
+    }
+
+    // Same frame as last time: we woke a little early, so read again right away
+    if (pace_frame_id_.has_value() && frame.frame_id == *pace_frame_id_) {
+        return;
+    }
+
+    // Learn the frame period from consecutive frames only (a gap would count two periods)
+    if (pace_frame_id_.has_value() && frame.frame_id == *pace_frame_id_ + 1) {
+        const double interval_ms = elapsed_ms(pace_frame_time_, read_end);
+        if (interval_ms > 2.0 && interval_ms < 50.0) {
+            frame_period_ms_ = (frame_period_ms_ <= 0.0)
+                ? interval_ms
+                : 0.95 * frame_period_ms_ + 0.05 * interval_ms;
+        }
+    }
+    pace_frame_id_ = frame.frame_id;
+    pace_frame_time_ = read_end;
+
+    if (frame_period_ms_ > 0.0 && frame_period_ms_ > pace_lead_ms_) {
+        next_read_time_ = read_end + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double, std::milli>(frame_period_ms_ - pace_lead_ms_));
+    }
+}
+
+void AimooeTrackerNode::log_leaked_sockets()
+{
+    // Call right after tracker_->disconnect(), with api_mutex_ held
+    const int closed = tracker_->leaked_sockets_closed();
+    if (closed > 0) {
+        RCLCPP_INFO(this->get_logger(),
+            "Closed %d camera connection(s) the SDK left open after disconnect.", closed);
+    }
+}
+
+void AimooeTrackerNode::reset_read_pacing()
+{
+    // After a reconnect the camera may run at another rate: learn the period again
+    frame_period_ms_ = 0.0;
+    pace_frame_id_.reset();
+    next_read_time_ = {};
 }
 
 // =========================================================================================
@@ -426,16 +496,23 @@ void AimooeTrackerNode::log_stream_stats(std::chrono::steady_clock::time_point n
     const double fetched = static_cast<double>(std::max<uint64_t>(s.new_frames + s.duplicate_frames, 1));
     const bool unhealthy = s.slow_reads > 0 || s.errors > 0 || s.skipped_frames > 0;
 
-    char line[512];
+    char pacing[64];
+    if (!pace_reads_) {
+        std::snprintf(pacing, sizeof(pacing), "pacing off");
+    } else {
+        std::snprintf(pacing, sizeof(pacing), "paced, frame period %.2f ms", frame_period_ms_);
+    }
+
+    char line[640];
     std::snprintf(line, sizeof(line),
         "Stream %.0fs: %.1f Hz published, %.1f Hz new camera frames | duplicate %lu, skipped %lu, retried %lu, "
-        "slow (>%.0f ms) %lu, errors %lu | read avg %.1f ms (hardware %.1f + matching %.1f), max %.1f ms | %.1f markers/frame",
+        "slow (>%.0f ms) %lu, errors %lu | read avg %.1f ms (hardware %.1f + matching %.1f), max %.1f ms | %.1f markers/frame | %s",
         elapsed_s, s.reads / elapsed_s, s.new_frames / elapsed_s,
         static_cast<unsigned long>(s.duplicate_frames), static_cast<unsigned long>(s.skipped_frames),
         static_cast<unsigned long>(s.retried_reads), stall_warn_ms_, static_cast<unsigned long>(s.slow_reads),
         static_cast<unsigned long>(s.errors),
         s.read_ms_sum / reads, s.fetch_ms_sum / reads, s.find_ms_sum / reads, s.read_ms_max,
-        s.marker_sum / fetched);
+        s.marker_sum / fetched, pacing);
 
     if (unhealthy) {
         RCLCPP_WARN(this->get_logger(), "%s", line);
@@ -511,6 +588,7 @@ void AimooeTrackerNode::handle_disconnect(const std::shared_ptr<std_srvs::srv::T
     {
         std::lock_guard<std::mutex> lock(api_mutex_);   // LOCK THE CAMERA!
         tracker_->disconnect();
+        log_leaked_sockets();
         current_state_.store(SystemState::IDLE);
     }
     RCLCPP_INFO(this->get_logger(), "Camera disconnected via service. Node is IDLE.");
