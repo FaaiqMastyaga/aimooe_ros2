@@ -1404,4 +1404,49 @@ EdgeWarnings AimooeTracker::_from_aim_edge_warning(int aim_warning)
     }
 }
 
+bool usb_camera_present(const std::string& sysfs_root)
+{
+    /*
+    Look for the camera among the plugged-in USB devices.
+
+    The SDK must not be asked to open the camera over USB when it is absent: it then
+    dereferences a NULL device handle and crashes the process (see libusb_null_guard.cpp).
+    Each USB device has a sysfs directory holding its IDs as 4-digit hex text.
+
+    Args:
+        sysfs_root: Directory with one entry per USB device (default /sys/bus/usb/devices).
+
+    Returns:
+        bool: True if a device with the camera's vendor and product IDs is present.
+    */
+    char vendor[5];
+    char product[5];
+    std::snprintf(vendor, sizeof(vendor), "%04x", kUsbVendorId);
+    std::snprintf(product, sizeof(product), "%04x", kUsbProductId);
+
+    DIR* dir = opendir(sysfs_root.c_str());
+    if (dir == nullptr) {
+        return false;
+    }
+    auto read_id = [](const std::string& path) {
+        std::ifstream file(path);
+        std::string id;
+        file >> id;
+        return id;
+    };
+    bool found = false;
+    while (const dirent* entry = readdir(dir)) {
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        const std::string device = sysfs_root + "/" + entry->d_name;
+        if (read_id(device + "/idVendor") == vendor && read_id(device + "/idProduct") == product) {
+            found = true;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
 }

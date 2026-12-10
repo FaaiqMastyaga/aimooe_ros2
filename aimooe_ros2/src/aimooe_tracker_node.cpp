@@ -249,6 +249,15 @@ void AimooeTrackerNode::tracking_loop() {
                                 break;
                             }
                         }
+                        // Over USB, check the camera is plugged in: the SDK cannot handle a missing one
+                        else if (connection_type_ == "USB") {
+                            if (!aimooe_core::usb_camera_present()) {
+                                RCLCPP_WARN(this->get_logger(),
+                                    "USB camera (%04x:%04x) not found. Waiting for cable...",
+                                    aimooe_core::kUsbVendorId, aimooe_core::kUsbProductId);
+                                break;
+                            }
+                        }
                         
                         if (initialize_tracker()) {
                             RCLCPP_INFO(this->get_logger(), "Camera Reconnected!");

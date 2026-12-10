@@ -1,6 +1,7 @@
 #ifndef AIMOOE_CORE__AIMOOE_TRACKER_HPP_
 #define AIMOOE_CORE__AIMOOE_TRACKER_HPP_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <optional>
@@ -251,6 +252,14 @@ class AimooeTracker {
 		MarkerBGLightStatus _from_aim_bg_light_status(int aim_status);
 		EdgeWarnings _from_aim_edge_warning(int aim_warning);
 };
+
+// USB IDs of the Aimooe camera (it enumerates as "USB 2.0 Flash Drive Disk Emulation")
+constexpr uint16_t kUsbVendorId = 0x0d7d;
+constexpr uint16_t kUsbProductId = 0x0100;
+
+// True if a USB device with the camera's IDs is plugged in (looks it up in sysfs).
+// Check this before connecting over USB: the SDK cannot handle a missing camera.
+bool usb_camera_present(const std::string& sysfs_root = "/sys/bus/usb/devices");
 
 } // namespace aimooe_core
 
