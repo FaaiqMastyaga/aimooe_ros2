@@ -47,4 +47,10 @@ install(DIRECTORY
   DESTINATION share/${PROJECT_NAME}
 )
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_read_pacer test/test_read_pacer.cpp)
+  target_include_directories(test_read_pacer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+endif()
+
 ament_package()

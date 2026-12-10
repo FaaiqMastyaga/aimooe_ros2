@@ -47,6 +47,7 @@ AimooeTrackerNode::AimooeTrackerNode(const rclcpp::NodeOptions & options)
     stats_period_s_ = declare_number("stats_period_s", 10.0);
     pace_reads_ = this->declare_parameter<bool>("pace_reads", true);
     pace_lead_ms_ = std::max(0.0, declare_number("pace_lead_ms", 1.5));
+    read_pacer_ = ReadPacer(pace_lead_ms_);
 
     // --- Get Parameters ---
     tracking_frame_ = this->get_parameter("tracking_frame").as_string();
@@ -376,39 +377,13 @@ void AimooeTrackerNode::tracking_loop() {
 void AimooeTrackerNode::schedule_next_read(std::chrono::steady_clock::time_point read_end)
 {
     // Called by the tracking thread right after find_valid_tools(), with api_mutex_ held.
-    // Aim_GetMarkerAndStatusFromHardware keeps asking the camera (one TCP round trip, 4 KB reply)
-    // until a new frame exists. Calling it straight after a frame cost ~11 round trips per frame
-    // (~1,000 requests/s), which crowds out any other client of the camera. So start the next
-    // read shortly before the next frame is due: one or two round trips, the same latency.
+    // Start the next read shortly before the next frame is due (see ReadPacer).
     next_read_time_ = {};   // By default read again right away
-
+    if (!pace_reads_) {
+        return;
+    }
     const auto& frame = tracker_->last_frame_stats();
-    if (!pace_reads_ || !frame.fetched) {
-        pace_frame_id_.reset();
-        return;
-    }
-
-    // Same frame as last time: we woke a little early, so read again right away
-    if (pace_frame_id_.has_value() && frame.frame_id == *pace_frame_id_) {
-        return;
-    }
-
-    // Learn the frame period from consecutive frames only (a gap would count two periods)
-    if (pace_frame_id_.has_value() && frame.frame_id == *pace_frame_id_ + 1) {
-        const double interval_ms = elapsed_ms(pace_frame_time_, read_end);
-        if (interval_ms > 2.0 && interval_ms < 50.0) {
-            frame_period_ms_ = (frame_period_ms_ <= 0.0)
-                ? interval_ms
-                : 0.95 * frame_period_ms_ + 0.05 * interval_ms;
-        }
-    }
-    pace_frame_id_ = frame.frame_id;
-    pace_frame_time_ = read_end;
-
-    if (frame_period_ms_ > 0.0 && frame_period_ms_ > pace_lead_ms_) {
-        next_read_time_ = read_end + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::duration<double, std::milli>(frame_period_ms_ - pace_lead_ms_));
-    }
+    next_read_time_ = read_pacer_.on_read(frame.fetched, frame.frame_id, read_end);
 }
 
 void AimooeTrackerNode::log_leaked_sockets()
@@ -424,8 +399,7 @@ void AimooeTrackerNode::log_leaked_sockets()
 void AimooeTrackerNode::reset_read_pacing()
 {
     // After a reconnect the camera may run at another rate: learn the period again
-    frame_period_ms_ = 0.0;
-    pace_frame_id_.reset();
+    read_pacer_.reset();
     next_read_time_ = {};
 }
 
@@ -500,7 +474,8 @@ void AimooeTrackerNode::log_stream_stats(std::chrono::steady_clock::time_point n
     if (!pace_reads_) {
         std::snprintf(pacing, sizeof(pacing), "pacing off");
     } else {
-        std::snprintf(pacing, sizeof(pacing), "paced, frame period %.2f ms", frame_period_ms_);
+        std::snprintf(pacing, sizeof(pacing), "paced, frame period %.2f ms, lead %.1f ms",
+            read_pacer_.period_ms(), read_pacer_.lead_ms());
     }
 
     char line[640];

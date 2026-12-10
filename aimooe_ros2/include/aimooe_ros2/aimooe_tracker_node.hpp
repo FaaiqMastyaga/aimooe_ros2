@@ -18,6 +18,7 @@
 #include "aimooe_msgs/action/tip_pivot.hpp"
 
 #include "aimooe_core/aimooe_tracker.hpp"
+#include "aimooe_ros2/read_pacer.hpp"
 
 #include <memory>
 #include <string>
@@ -135,9 +136,7 @@ private:
     // Read Pacing (only touched by the tracking thread)
     // The SDK read asks the camera again and again until a new frame exists. Reading right
     // after a frame made it ask ~11 times per frame, which loads the camera for every client.
-    double frame_period_ms_{0.0};                              // Measured camera frame period; 0 = not known yet
-    std::optional<unsigned int> pace_frame_id_;                // Frame ID of the last new frame
-    std::chrono::steady_clock::time_point pace_frame_time_{};  // When that frame arrived
+    ReadPacer read_pacer_{0.0};                                // Learns the frame period; set up from pace_lead_ms
     std::chrono::steady_clock::time_point next_read_time_{};   // Do not start the next read before this
 
     // State Variables

@@ -14,4 +14,4 @@ aimooe_tracker_node:
     # Read pacing: wait until the next camera frame is nearly due before reading it.
     # Off, the SDK asks the camera ~11 times per frame (~1,000 requests/s), which slows every other client.
     pace_reads: true
-    pace_lead_ms: 1.5        # Start the read this long before the predicted next frame
+    pace_lead_ms: 1.5        # Start the read this long before the predicted next frame (grows by itself on a slow link)
