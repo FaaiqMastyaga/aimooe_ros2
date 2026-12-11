@@ -88,7 +88,7 @@ struct ToolInfo {
 	float mean_abs_error;
 	float rms_error;
 	std::array<float, 3> rotation_vector;
-	std::array<float, 4> quaternion; // Qx, Qy, Qz, Qo
+	std::array<float, 4> quaternion; // (x, y, z, w), reordered from the SDK Qoxyz (w, x, y, z)
 	std::array<std::array<float, 3>, 3> rotation_matrix;
 	std::array<float, 3> translation_vector;
 	std::array<float, 3> origin_coordinates;

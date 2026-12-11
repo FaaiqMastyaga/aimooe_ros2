@@ -40,6 +40,12 @@ install(TARGETS aimooe_tracker_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
+# Diagnostic: which SDK rotation (quaternion order or Rto) fits the markers
+install(PROGRAMS
+  scripts/check_tool_rotation.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 # Install the config and launch files
 install(DIRECTORY 
   launch
