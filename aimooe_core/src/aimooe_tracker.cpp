@@ -1143,10 +1143,16 @@ std::tuple<ReturnCode, std::vector<ToolInfo>> AimooeTracker::find_tools(std::vec
             rotation_vector[i] = result_node->rotationvector[i];
         }
 
-        std::array<float, 4> quaternion;
-        for (size_t i = 0; i < 4; i++) {
-            quaternion[i] = result_node->Qoxyz[i];
-        }
+        // Qoxyz is (w, x, y, z), as its name says, not the "Qx->Qy->Qz->Qo"
+        // the SDK header comment claims: measured with check_tool_rotation.py,
+        // only the w-first reading reproduces the markers (and equals Rto).
+        // Stored here as (x, y, z, w), the order ROS messages use.
+        std::array<float, 4> quaternion = {
+            result_node->Qoxyz[1],
+            result_node->Qoxyz[2],
+            result_node->Qoxyz[3],
+            result_node->Qoxyz[0],
+        };
 
         std::array<std::array<float, 3>, 3> rotation_matrix;
         for (size_t i = 0; i < 3; i++) {
